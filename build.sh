@@ -10,3 +10,4 @@ python3 -m zipfile -e /tmp/cts-website.zip public
 test -f public/index.html
 test -f public/assets/audio-26.m4a
 echo 'Website assembled successfully.'
+python3 hub.py
