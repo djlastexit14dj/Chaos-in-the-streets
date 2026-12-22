@@ -102,6 +102,7 @@ def new_episode(data, source_dir):
             raise ValueError("Recording checksum mismatch "+d)
     tracks = data["tracks"]
     duration = float(data["duration"])
+    ff = ffmpeg_path()
     rows = []
     tags = set()
     intro_count = 0
@@ -112,10 +113,20 @@ def new_episode(data, source_dir):
     for i,t in enumerate(tracks):
         start = float(t["start"])
         end = float(tracks[i+1]["start"]) if i+1 < len(tracks) else duration
-        # The UI displays section-relative time; all playback still uses the untouched master.
-        fragment = base_url + master.name + "#t=" + str(start) + "," + str(end)
-        label = esc(t["artist"]+" — "+t["title"])
-        bounded_player = '<div class="cts-range-player" role="group" aria-label="'+label+'" data-start="'+str(start)+'" data-end="'+str(end)+'"><audio hidden playsinline preload="none" src="'+esc(fragment)+'"></audio><button type="button" class="cts-play" aria-label="Play '+label+'">▶</button><span class="cts-time" aria-hidden="true">0:00 / '+clock(end-start)+'</span><input class="cts-scrub" type="range" min="0" max="'+str(end-start)+'" step="0.1" value="0" aria-label="Seek within '+label+'"><button type="button" class="cts-mute" aria-label="Mute '+label+'">🔊</button><span class="cts-player-status" role="status"></span></div>'
+        # The marker manifest remains the source of truth. Create a bounded playback
+        # rendition for native browser audio controls; never modify the master.
+        if data["extension"] == "mp3":
+            clip = f"track-{i+1:03d}.mp3"
+            codec = ["-c:a", "copy"]
+        else:
+            clip = f"track-{i+1:03d}.m4a"
+            codec = ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+        subprocess.run([ff,"-hide_banner","-loglevel","error","-nostdin","-y",
+                        "-ss",str(start),"-i",str(master),"-t",str(end-start),
+                        "-map","0:a:0","-vn","-map_metadata","-1",*codec,str(assets/clip)],check=True)
+        if (assets/clip).stat().st_size < 100:
+            raise ValueError("Empty marker playback "+clip)
+        bounded_player = player(base_url+clip,t["artist"]+" — "+t["title"])
         handle_links = []
         for name in re.findall(r"@?([A-Za-z0-9_.]{1,30})",str(t.get("handles",""))):
             if name not in tags:
@@ -151,7 +162,7 @@ def new_episode(data, source_dir):
     next_section='<section class="section" id="next"><p class="kicker">05 · Indie Invasion</p><h2>Monday Night Mayhem</h2><p class="muted">Mondays · 6–7 PM Eastern · Crate Runner Radio</p><div class="panel"><h3>Artist submissions</h3><p>Send an MP3 with your artist name, song title, Instagram handle and city.</p><a class="button primary" style="margin-top:10px" href="mailto:djlastexit14djs@gmail.com">Submit music</a></div></section>'
     for ident,body in [("artists",artists),("lineup",lineup),("media",media),("next",next_section)]:
         doc=section(doc,ident,body)
-    script = '<link rel="stylesheet" href="/segment-player.css"><script src="/segment-player.js"></script>'
+    script = '<script src="/segment-player.js"></script>'
     doc = doc.replace('</body>', script+'</body>', 1) if '</body>' in doc else doc+script
     return doc
 
@@ -166,8 +177,8 @@ for d,doc in documents.items():
 (P/"admin").mkdir(exist_ok=True)
 shutil.copyfile("studio.html",P/"admin"/"index.html")
 shutil.copyfile("segment-player.js",P/"segment-player.js")
-shutil.copyfile("segment-player.css",P/"segment-player.css")
 (P/"shows.json").write_text(json.dumps(entries,ensure_ascii=False),encoding="utf-8")
 print("Published "+str(len(entries))+" show(s); latest "+latest)
+
 
 
