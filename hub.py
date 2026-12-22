@@ -1,6 +1,7 @@
 from pathlib import Path
 from datetime import date, timedelta
 import html
+import hashlib
 import json
 import math
 import re
@@ -92,29 +93,34 @@ def new_episode(data, source_dir):
                 shutil.copyfileobj(r,w)
     if master.stat().st_size != data["bytes"]:
         raise ValueError("Incomplete recording "+d)
+    if data.get("sha256"):
+        checksum = hashlib.sha256()
+        with master.open("rb") as original:
+            for block in iter(lambda: original.read(1048576), b""):
+                checksum.update(block)
+        if checksum.hexdigest() != data["sha256"]:
+            raise ValueError("Recording checksum mismatch "+d)
     tracks = data["tracks"]
     duration = float(data["duration"])
-    ff = ffmpeg_path()
     rows = []
     tags = set()
     for i,t in enumerate(tracks):
         start = float(t["start"])
         end = float(tracks[i+1]["start"]) if i+1 < len(tracks) else duration
-        clip = f"track-{i+1:03d}.m4a"
-        subprocess.run([ff,"-hide_banner","-loglevel","error","-nostdin","-y","-ss",str(start),"-i",str(master),"-t",str(end-start),"-map","0:a:0","-vn","-c:a","aac","-b:a","128k","-movflags","+faststart",str(assets / clip)], check=True)
-        if (assets/clip).stat().st_size < 100:
-            raise ValueError("Empty audio clip "+clip)
+        # Media fragments point to the untouched master; no audio is cut or re-encoded.
+        fragment = base_url + master.name + "#t=" + str(start) + "," + str(end)
+        bounded_player = '<audio controls playsinline preload="none" data-start="'+str(start)+'" data-end="'+str(end)+'" aria-label="'+esc(t["artist"]+" — "+t["title"])+'" src="'+esc(fragment)+'">Your browser does not support audio playback.</audio>'
         handle_links = []
         for name in re.findall(r"@?([A-Za-z0-9_.]{1,30})",str(t.get("handles",""))):
             if name not in tags:
                 tags.add(name)
             handle_links.append('<a class="tag" href="https://www.instagram.com/'+esc(name)+'/" target="_blank" rel="noopener">@'+esc(name)+'</a>')
         title = str(t["artist"])+" — "+str(t["title"])
-        rows.append('<article class="track"><span class="num">'+str(i+1)+'</span><div><h3>'+esc(t["artist"])+'</h3><p>'+esc(t["title"])+' · '+clock(end-start)+'</p>'+player(base_url+clip,title)+''.join(handle_links)+'</div></article>')
+        rows.append('<article class="track"><span class="num">'+str(i+1)+'</span><div><h3>'+esc(t["artist"])+'</h3><p>'+esc(t["title"])+' · '+clock(end-start)+'</p>'+bounded_player+''.join(handle_links)+'</div></article>')
     display_date = date_label(d)
     doc = legacy.replace("December 7, 2026 edition",esc(display_date)+" edition",1)
     doc = re.sub(r'Live station streams, not a replay of the December 7 show\.', 'Listen to the live radio station. For recorded episodes, open the Media Room.',doc)
-    lineup = '<section class="section" id="lineup"><p class="kicker">03 · The music</p><h2>'+esc(data["title"])+'</h2><p class="muted">'+esc(display_date)+' · Hosted by DJ LAST</p>'+''.join(rows)+'</section>'
+    lineup = '<section class="section" id="lineup"><p class="kicker">03 · The music</p><h2>'+esc(data["title"])+'</h2><p class="muted">'+esc(display_date)+' · Hosted by DJ LAST</p>'+('<p class="muted">Song playback markers are provisional and may be fine-tuned.</p>' if data.get("provisional") else '')+''.join(rows)+'</section>'
     artists = '<section class="section" id="artists"><p class="kicker">02 · Connect</p><h2>Featured artists</h2><div class="panel tags">'+(''.join('<a class="tag" href="https://www.instagram.com/'+esc(x)+'/" target="_blank" rel="noopener">@'+esc(x)+'</a>' for x in sorted(tags,key=str.lower)) or '<p class="muted">Explore the artist lineup below.</p>')+'</div></section>'
     media = '<section class="section" id="media"><p class="kicker">04 · Behind the show</p><h2>Media room</h2><div class="panel"><h3>Full show replay</h3><p class="muted">DJ LAST · '+esc(display_date)+' · '+clock(duration)+'<br>Original recording — uninterrupted.</p>'+player(base_url+master.name,"Full show "+display_date)+'</div>'
     art = data.get("artwork")
@@ -127,6 +133,8 @@ def new_episode(data, source_dir):
     next_section='<section class="section" id="next"><p class="kicker">05 · Indie Invasion</p><h2>Monday Night Mayhem</h2><p class="muted">Mondays · 6–7 PM Eastern · Crate Runner Radio</p><div class="panel"><h3>Artist submissions</h3><p>Send an MP3 with your artist name, song title, Instagram handle and city.</p><a class="button primary" style="margin-top:10px" href="mailto:djlastexit14djs@gmail.com">Submit music</a></div></section>'
     for ident,body in [("artists",artists),("lineup",lineup),("media",media),("next",next_section)]:
         doc=section(doc,ident,body)
+    script = '<script src="/segment-player.js"></script>'
+    doc = doc.replace('</body>', script+'</body>', 1) if '</body>' in doc else doc+script
     return doc
 
 documents = {LEGACY:legacy}
@@ -139,5 +147,7 @@ for d,doc in documents.items():
 (P/"index.html").write_text(navigation(documents[latest],latest),encoding="utf-8")
 (P/"admin").mkdir(exist_ok=True)
 shutil.copyfile("studio.html",P/"admin"/"index.html")
+shutil.copyfile("segment-player.js",P/"segment-player.js")
 (P/"shows.json").write_text(json.dumps(entries,ensure_ascii=False),encoding="utf-8")
 print("Published "+str(len(entries))+" show(s); latest "+latest)
+
