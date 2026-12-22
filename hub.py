@@ -62,7 +62,7 @@ def load_episode(manifest):
 manifests = sorted(Path("episodes").glob("*/episode.json")) if Path("episodes").exists() else []
 episodes = [load_episode(m) for m in manifests]
 entries = [{"date":LEGACY,"title":"Monday Night Mayhem","description":"22 songs · Full show replay"}]
-entries += [{"date":e["date"],"title":e["title"],"description":str(len(e["tracks"]))+" marked sections · Full show replay"} for e in episodes]
+entries += [{"date":e["date"],"title":e["title"],"description":str(sum(t.get("kind") != "intro" for t in e["tracks"]))+" songs · Full show replay"} for e in episodes]
 entries.sort(key=lambda e:e["date"], reverse=True)
 latest = entries[0]["date"]
 
@@ -104,19 +104,37 @@ def new_episode(data, source_dir):
     duration = float(data["duration"])
     rows = []
     tags = set()
+    intro_count = 0
+    song_count = 0
+    has_intro = any(t.get('kind') == 'intro' for t in tracks)
+    if has_intro:
+        rows.append('<h3>Show opening</h3>')
     for i,t in enumerate(tracks):
         start = float(t["start"])
         end = float(tracks[i+1]["start"]) if i+1 < len(tracks) else duration
-        # Media fragments point to the untouched master; no audio is cut or re-encoded.
+        # The UI displays section-relative time; all playback still uses the untouched master.
         fragment = base_url + master.name + "#t=" + str(start) + "," + str(end)
-        bounded_player = '<audio controls playsinline preload="none" data-start="'+str(start)+'" data-end="'+str(end)+'" aria-label="'+esc(t["artist"]+" — "+t["title"])+'" src="'+esc(fragment)+'">Your browser does not support audio playback.</audio>'
+        label = esc(t["artist"]+" — "+t["title"])
+        bounded_player = '<div class="cts-range-player" role="group" aria-label="'+label+'" data-start="'+str(start)+'" data-end="'+str(end)+'"><audio hidden playsinline preload="none" src="'+esc(fragment)+'"></audio><button type="button" class="cts-play" aria-label="Play '+label+'">▶</button><span class="cts-time" aria-hidden="true">0:00 / '+clock(end-start)+'</span><input class="cts-scrub" type="range" min="0" max="'+str(end-start)+'" step="0.1" value="0" aria-label="Seek within '+label+'"><button type="button" class="cts-mute" aria-label="Mute '+label+'">🔊</button><span class="cts-player-status" role="status"></span></div>'
         handle_links = []
         for name in re.findall(r"@?([A-Za-z0-9_.]{1,30})",str(t.get("handles",""))):
             if name not in tags:
                 tags.add(name)
             handle_links.append('<a class="tag" href="https://www.instagram.com/'+esc(name)+'/" target="_blank" rel="noopener">@'+esc(name)+'</a>')
         title = str(t["artist"])+" — "+str(t["title"])
-        rows.append('<article class="track"><span class="num">'+str(i+1)+'</span><div><h3>'+esc(t["artist"])+'</h3><p>'+esc(t["title"])+' · '+clock(end-start)+'</p>'+bounded_player+''.join(handle_links)+'</div></article>')
+        if t.get("kind") == "intro":
+            number = chr(65 + intro_count)
+            intro_count += 1
+            heading = esc(t["title"])
+            details = clock(end-start)+' · Opening section'
+        else:
+            if song_count == 0 and has_intro:
+                rows.append('<h3>Music begins</h3>')
+            song_count += 1
+            number = f"{song_count:02d}"
+            heading = esc(t["artist"])
+            details = esc(t["title"])+' · '+clock(end-start)
+        rows.append('<article class="track"><span class="num">'+number+'</span><div><h3>'+heading+'</h3><p>'+details+'</p>'+''.join(handle_links)+bounded_player+'</div></article>')
     display_date = date_label(d)
     doc = legacy.replace("December 7, 2026 edition",esc(display_date)+" edition",1)
     doc = re.sub(r'Live station streams, not a replay of the December 7 show\.', 'Listen to the live radio station. For recorded episodes, open the Media Room.',doc)
@@ -133,7 +151,7 @@ def new_episode(data, source_dir):
     next_section='<section class="section" id="next"><p class="kicker">05 · Indie Invasion</p><h2>Monday Night Mayhem</h2><p class="muted">Mondays · 6–7 PM Eastern · Crate Runner Radio</p><div class="panel"><h3>Artist submissions</h3><p>Send an MP3 with your artist name, song title, Instagram handle and city.</p><a class="button primary" style="margin-top:10px" href="mailto:djlastexit14djs@gmail.com">Submit music</a></div></section>'
     for ident,body in [("artists",artists),("lineup",lineup),("media",media),("next",next_section)]:
         doc=section(doc,ident,body)
-    script = '<script src="/segment-player.js"></script>'
+    script = '<link rel="stylesheet" href="/segment-player.css"><script src="/segment-player.js"></script>'
     doc = doc.replace('</body>', script+'</body>', 1) if '</body>' in doc else doc+script
     return doc
 
@@ -148,6 +166,8 @@ for d,doc in documents.items():
 (P/"admin").mkdir(exist_ok=True)
 shutil.copyfile("studio.html",P/"admin"/"index.html")
 shutil.copyfile("segment-player.js",P/"segment-player.js")
+shutil.copyfile("segment-player.css",P/"segment-player.css")
 (P/"shows.json").write_text(json.dumps(entries,ensure_ascii=False),encoding="utf-8")
 print("Published "+str(len(entries))+" show(s); latest "+latest)
+
 
